@@ -100,8 +100,20 @@ def play_rickroll():
             print(f"在线Rickroll也失败: {e2}")
 
 # ========== 愚人节检测 ==========
+# 调试开关：通过命令行参数强制触发彩蛋（不影响正常日期的判断逻辑）
+_force_april_fools = False
+
+
+def enable_force_april_fools(enabled=True):
+    """调试用：强制执行愚人节彩蛋"""
+    global _force_april_fools
+    _force_april_fools = enabled
+
+
 def is_april_fools():
-    """检测当前日期是否为4月1日（愚人节）"""
+    """检测当前是否为愚人节（或用调试参数强制触发）"""
+    if _force_april_fools:
+        return True
     today = datetime.date.today()
     return today.month == 4 and today.day == 1
 
@@ -115,7 +127,7 @@ def show_april_fools_dialog(root):
     # 第一弹：圈钱公告
     money_text = """📢 紧急公告
 
-由于作者本人倾家荡产也要体验 Z502 次列车的高级软卧，
+由于作者本人倾家荡产也要体验 Z56 次列车的高级软卧（原 Z502，11 月 25 日起改号），
 从三亚一路躺到北京（票价 2280，据说还能洗澡），
 我决定：即刻开启圈钱计划！
 
@@ -132,7 +144,7 @@ def show_april_fools_dialog(root):
 
 → 点击此处立即打钱（真的，是打钱链接） ←
 
-（注：Z502 次列车真的高级软卧真的 2280，不信自己去查。）"""
+（注：Z56 次列车真的高级软卧真的 2280，不信自己去查。车次改号了，票价没改。）"""
     
     # 弹窗1
     messagebox.showinfo("紧急公告", money_text)
@@ -157,13 +169,11 @@ def show_april_fools_dialog(root):
 
 好了，去玩你们的工具箱吧，别再来烦我了。我很忙的，要去喝茶了。”"""
     
-    # 弹窗2
-    messagebox.showinfo("博丽灵梦", reply_text)
-    
-    # 额外：弹出一个带滚动文本的窗口（可选，更沉浸）
+    # 弹窗2：灵梦的自动回复（可滚动窗口，内容较长，不再额外弹 messagebox）
     dialog = Toplevel(root)
     dialog.title("博丽灵梦")
     dialog.geometry("500x400")
+    dialog.attributes("-topmost", True)
     text_widget = scrolledtext.ScrolledText(dialog, wrap="word", padx=10, pady=10)
     text_widget.pack(fill="both", expand=True)
     text_widget.insert("end", reply_text)

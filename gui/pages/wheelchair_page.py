@@ -11,6 +11,7 @@ from core import mtk_tools
 from core.flashing import unified_flash, get_is_userspace, check_fastboot_unlocked
 from core.device import get_device_mode, run_command
 from core.spd_tools import SpdSession
+from gui import dialogs
 
 # 文件对话框：优先使用 CTKFileDialog-plus，没装就退回原生
 try:
@@ -50,7 +51,7 @@ class WheelchairPage(ctk.CTkFrame):
         self.unlock_var = ctk.StringVar(value="MTK通用解锁")
         self.unlock_menu = ctk.CTkOptionMenu(
             self.unlock_frame,
-            values=["MTK-G12NL解锁", "MTK通用解锁", "展讯强解", "展讯公钥解锁", "G12NL FRP解锁"],
+            values=["MTK-G12NL解锁", "MTK通用解锁", "展讯强解", "展讯公钥解锁"],
             variable=self.unlock_var,
             command=self._on_unlock_plan_change
         )
@@ -292,12 +293,6 @@ class WheelchairPage(ctk.CTkFrame):
                 if not self._enter_fbd_from_adb():
                     return
 
-            elif unlock_plan == "G12NL FRP解锁":
-                if not self._unlock_g12nl_frp():
-                    return
-                if not self._enter_fbd_from_frp():
-                    return
-
             elif unlock_plan == "展讯强解":
                 if not self._unlock_spd_force():
                     return
@@ -360,8 +355,8 @@ class WheelchairPage(ctk.CTkFrame):
     # ==================== 解锁方法 ====================
 
     def _unlock_mtk_g12nl(self):
-        """MTK G12NL 解锁"""
-        self.log("调用G12NL解锁脚本...")
+        """MTK G12NL 解锁（使用原先修改版工具 mtkclient-G12NL-UnlockTools）"""
+        self.log("调用 G12NL 修改版解锁工具（mtkclient-G12NL-UnlockTools）...")
         self.log("👉 请确保设备已进入 BROM 模式")
         self.log("👉 操作方法：关机状态下，长按音量减不放，同时插入数据线")
         ret, out, err = mtk_tools.run_g12nl_unlock(output_callback=self.log)
@@ -382,19 +377,6 @@ class WheelchairPage(ctk.CTkFrame):
             self.log(f"❌ MTK通用解锁失败（返回码: {ret}）")
             return False
         self.log("✅ MTK通用解锁完成")
-        return True
-
-    def _unlock_g12nl_frp(self):
-        """G12NL FRP 解锁"""
-        self.log("开始执行 G12NL FRP 解锁...")
-        self.log("👉 请确保设备已进入 BROM 模式")
-        self.log("👉 操作方法：关机状态下，长按音量减不放，同时插入数据线")
-        ret, msg = mtk_tools.run_g12nl_frp_unlock(output_callback=self.log)
-        self.log(msg)
-        if not ret:
-            self.log("❌ FRP 解锁失败")
-            return False
-        self.log("✅ FRP 解锁完成")
         return True
 
     def _unlock_spd_force(self):
@@ -446,69 +428,110 @@ class WheelchairPage(ctk.CTkFrame):
         return True
 
     def _unlock_spd_pubkey(self):
-        """展讯公钥解锁"""
+        """展讯公钥解锁（可选是否踢 fastboot，随后获取 token、生成令牌、解锁）"""
         cpu_type = self.spd_cpu_var.get()
-        self.log(f"展讯公钥解锁（{cpu_type}）—— 发送引导进入FDL2...")
-        self.log("👉 操作方法：关机状态下，长按音量减不放，同时插入数据线")
 
-        try:
-            output = self.spd_session.start(cpu_type=cpu_type, output_callback=self.log)
-            self.log("✅ 引导发送成功")
-        except Exception as e:
-            self.log(f"❌ 引导失败: {e}")
-            return False
+        kick = dialogs.ask_yes_no(
+            self, "展讯公钥解锁",
+            "是否执行「踢 fastboot」？\n\n"
+            "是：发送引导进入 FDL2，并自动重启到 Fastboot。\n"
+            "否：跳过该步骤，直接获取 identifier_token"
+            "（请先把设备手动进入 Fastboot 模式）。"
+        )
 
-        # reboot-fastboot
-        self.log("发送 reboot-fastboot 进入 fastbootd...")
-        success, output = self.spd_session.send_command("reboot-fastboot", output_callback=self.log)
-        if not success:
-            self.log(f"❌ 发送 reboot-fastboot 失败")
-            self.spd_session.close()
-            return False
-        self.spd_session.close()
-        time.sleep(10)
+        if kick:
+            self.log(f"展讯公钥解锁（{cpu_type}）—— 发送引导进入FDL2...")
+            self.log("👉 操作方法：关机状态下，长按音量减不放，同时插入数据线")
 
-        # 等待 fastbootd
-        self.log("等待 fastbootd...")
-        for _ in range(30):
-            if get_device_mode() == "fastboot" and get_is_userspace():
-                self.log("✅ Fastbootd 已连接")
-                break
-            time.sleep(2)
-        else:
-            self.log("❌ 未检测到 fastbootd")
-            return False
-
-        # reboot bootloader
-        self.log("重启到 Bootloader...")
-        run_command("fastboot reboot bootloader", cwd=settings.PLATFORM_TOOLS)
-        time.sleep(10)
-
-        # 等待 fastboot
-        self.log("等待 fastboot...")
-        for _ in range(30):
-            if get_device_mode() == "fastboot":
-                self.log("✅ Fastboot 已连接")
-                break
-            time.sleep(2)
-        else:
-            self.log("❌ 未检测到 fastboot")
-            return False
-
-        # 跑3个bat
-        pubkey_dir = settings.PUBKEY_DIR
-        for bat_name, step_desc in settings.SPD_PUBKEY_STEPS:
-            bat_path = pubkey_dir / bat_name
-            if bat_path.exists():
-                self.log(f"{step_desc}: 执行 {bat_name}")
-                ret, out, err = mtk_tools.run_bat(bat_path, cwd=pubkey_dir, output_callback=self.log, auto_enter=True)
-                if ret != 0:
-                    self.log(f"⚠️ {bat_name} 执行完成（返回码: {ret}）")
-                else:
-                    self.log(f"✅ {bat_name} 执行完成")
-            else:
-                self.log(f"❌ 找不到 {bat_name}")
+            try:
+                output = self.spd_session.start(cpu_type=cpu_type, output_callback=self.log)
+                self.log("✅ 引导发送成功")
+            except Exception as e:
+                self.log(f"❌ 引导失败: {e}")
                 return False
+
+            # reboot-fastboot
+            self.log("发送 reboot-fastboot 进入 fastbootd...")
+            success, output = self.spd_session.send_command("reboot-fastboot", output_callback=self.log)
+            if not success:
+                self.log(f"❌ 发送 reboot-fastboot 失败")
+                self.spd_session.close()
+                return False
+            self.spd_session.close()
+            time.sleep(10)
+
+            # 等待 fastbootd
+            self.log("等待 fastbootd...")
+            for _ in range(30):
+                if get_device_mode() == "fastboot" and get_is_userspace():
+                    self.log("✅ Fastbootd 已连接")
+                    break
+                time.sleep(2)
+            else:
+                self.log("❌ 未检测到 fastbootd")
+                return False
+
+            # reboot bootloader
+            self.log("重启到 Bootloader...")
+            run_command("fastboot reboot bootloader", cwd=settings.PLATFORM_TOOLS)
+            time.sleep(10)
+
+            # 等待 fastboot
+            self.log("等待 fastboot...")
+            for _ in range(30):
+                if get_device_mode() == "fastboot":
+                    self.log("✅ Fastboot 已连接")
+                    break
+                time.sleep(2)
+            else:
+                self.log("❌ 未检测到 fastboot")
+                return False
+        else:
+            self.log("已跳过「踢 fastboot」，直接获取 identifier_token")
+            if get_device_mode() != "fastboot":
+                self.log("⚠️ 当前未检测到 Fastboot 设备，请确认设备已手动进入 Fastboot 模式")
+
+        pubkey_dir = settings.PUBKEY_DIR
+        token_bat = pubkey_dir / settings.SPD_PUBKEY_STEPS[0][0]
+        sign_bat = pubkey_dir / settings.SPD_PUBKEY_STEPS[1][0]
+        unlock_bat = pubkey_dir / settings.SPD_PUBKEY_STEPS[2][0]
+
+        # 步骤1：获取 identifier_token
+        if not token_bat.exists():
+            self.log(f"❌ 找不到 {token_bat.name}")
+            return False
+        self.log(f"{settings.SPD_PUBKEY_STEPS[0][1]}: 执行 {token_bat.name}")
+        mtk_tools.run_bat(token_bat, cwd=pubkey_dir, output_callback=self.log, auto_enter=True)
+
+        # 步骤2：让用户粘贴拿到的 token
+        token = dialogs.ask_identifier_token(self)
+        if not token:
+            self.log("❌ 未提供 identifier_token，流程终止")
+            return False
+        self.log("✅ 已获取用户输入的 identifier_token")
+
+        # 步骤3：用该 token 生成 signature
+        if not sign_bat.exists():
+            self.log(f"❌ 找不到 {sign_bat.name}")
+            return False
+        self.log(f"{settings.SPD_PUBKEY_STEPS[1][1]}: 执行 {sign_bat.name}")
+        mtk_tools.run_bat(
+            sign_bat, cwd=pubkey_dir, output_callback=self.log,
+            auto_enter=True, input_text=token
+        )
+
+        # 步骤4：正式解锁 BL
+        if not unlock_bat.exists():
+            self.log(f"❌ 找不到 {unlock_bat.name}")
+            return False
+        self.log(f"{settings.SPD_PUBKEY_STEPS[2][1]}: 执行 {unlock_bat.name}")
+        ret, out, err = mtk_tools.run_bat(
+            unlock_bat, cwd=pubkey_dir, output_callback=self.log, auto_enter=True
+        )
+        if ret != 0:
+            self.log(f"⚠️ {unlock_bat.name} 执行完成（返回码: {ret}）")
+        else:
+            self.log(f"✅ {unlock_bat.name} 执行完成")
 
         return True
 
@@ -526,50 +549,6 @@ class WheelchairPage(ctk.CTkFrame):
                 if get_is_userspace():
                     self.log("✅ Fastbootd 已连接")
                     return True
-            time.sleep(2)
-        self.log("❌ 未检测到 fastbootd")
-        return False
-
-    def _enter_fbd_from_frp(self):
-        """改FRP后：连点30次序列号→open→检测ADB→adb reboot bootloader→fastboot flashing unlock→fastboot reboot fastboot→fbd"""
-        if not self._wait_adb_open():
-            return False
-        self.log("正在重启到 bootloader (adb reboot bootloader)...")
-        subprocess.run("adb reboot bootloader", cwd=settings.PLATFORM_TOOLS, shell=True)
-        time.sleep(10)
-
-        # 等待 fastboot
-        self.log("等待 fastboot...")
-        for _ in range(15):
-            if get_device_mode() == "fastboot":
-                self.log("✅ Fastboot 已连接")
-                break
-            time.sleep(2)
-        else:
-            self.log("❌ 未检测到 fastboot")
-            return False
-
-        # fastboot flashing unlock
-        self.log("执行 fastboot flashing unlock ...")
-        result = subprocess.run(
-            "fastboot flashing unlock",
-            cwd=settings.PLATFORM_TOOLS, shell=True,
-            capture_output=True, text=True
-        )
-        if result.returncode == 0:
-            self.log("✅ 解锁成功")
-        else:
-            self.log(f"❌ 解锁失败: {result.stderr}")
-            return False
-
-        # fastboot reboot fastboot
-        self.log("重启到 fastbootd (fastboot reboot fastboot)...")
-        run_command("fastboot reboot fastboot", cwd=settings.PLATFORM_TOOLS)
-        time.sleep(10)
-        for _ in range(30):
-            if get_device_mode() == "fastboot" and get_is_userspace():
-                self.log("✅ Fastbootd 已连接")
-                return True
             time.sleep(2)
         self.log("❌ 未检测到 fastbootd")
         return False
